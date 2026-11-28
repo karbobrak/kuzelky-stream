@@ -22,6 +22,9 @@ a vysílá na YouTube kanál oddílu.
 **Stažení:** [KuzelkyStream.zip – nejnovější verze](https://github.com/karbobrak/kuzelky-stream/releases/latest/download/KuzelkyStream.zip)
 
 Návod pro obsluhu je přímo v aplikaci (záložka **Nápověda**), krátký start v [docs/NAVOD.txt](docs/NAVOD.txt).
+Jednostránkový tištěný návod pro obsluhu v kuželně (A4 se snímky obrazovky):
+[navod-a4/Navod-KuzelkyStream.pdf](navod-a4/Navod-KuzelkyStream.pdf). Zdroj je `navod-a4/navod.html` –
+po úpravě ho otevřete v Edge a vytiskněte do PDF (A4, bez záhlaví a zápatí).
 Podrobná specifikace: [SPECIFIKACE.md](SPECIFIKACE.md).
 
 **Vydání nové verze** (správce): commitnout, pak `.uild.ps1 -Version X.Y.Z -Publish -Notes "co je nového"`.
