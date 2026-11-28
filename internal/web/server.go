@@ -64,6 +64,20 @@ func Serve(ln net.Listener, port int, a *app.App) error {
 		imp, err := a.ReloadConfig()
 		reply(w, map[string]any{"dopad": imp}, err)
 	})
+	mux.HandleFunc("GET /api/spousteni", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]bool{"poStartu": a.AutoRun()})
+	})
+	mux.HandleFunc("POST /api/spousteni", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			On bool `json:"poStartu"`
+		}
+		if err := decode(r, &b); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		err := a.SetAutoRun(b.On)
+		reply(w, map[string]any{"poStartu": a.AutoRun()}, err)
+	})
 	mux.HandleFunc("POST /api/test/kamera", s.testCamera)
 	mux.HandleFunc("GET /api/webkamery", func(w http.ResponseWriter, r *http.Request) {
 		v, au, err := a.Webcams(r.Context())

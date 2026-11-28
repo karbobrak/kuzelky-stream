@@ -272,7 +272,26 @@ function configToForm(view) {
   }
 }
 
+// "Spouštět po zapnutí počítače": a Windows setting of this computer, saved at once (not in config.json).
+async function loadAutorun() {
+  try { $("chkAutorun").checked = (await api("GET", "/api/spousteni")).poStartu; } catch (_) { /* ignore */ }
+}
+$("chkAutorun").addEventListener("change", async () => {
+  const el = $("chkAutorun"), msg = $("autorunMsg");
+  el.disabled = true;
+  try {
+    const r = await api("POST", "/api/spousteni", { poStartu: el.checked });
+    el.checked = r.poStartu;
+    msg.textContent = r.poStartu ? "Zapnuto ✓" : "Vypnuto";
+    msg.className = "small " + (r.poStartu ? "ok-text" : "muted");
+  } catch (e) {
+    msg.textContent = e.message; msg.className = "small bad-text";
+    loadAutorun();
+  } finally { el.disabled = false; }
+});
+
 async function loadSettings() {
+  loadAutorun();
   try {
     loaded = await api("GET", "/api/nastaveni");
     configToForm(loaded);

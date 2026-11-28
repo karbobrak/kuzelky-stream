@@ -572,6 +572,12 @@
           <label class="narrow">Port webového rozhraní <input name="aplikace.port" type="number" min="1" max="65535"></label>
           <label class="check"><input type="checkbox" name="aplikace.otevritProhlizec"> Otevřít prohlížeč při spuštění</label>
         </div>
+        <div class="row actions">
+          <label class="check"><input type="checkbox" id="chkAutorun"> <b>Spouštět po zapnutí počítače</b></label>
+          <span id="autorunMsg" class="small"></span>
+        </div>
+        <p class="muted small">Platí hned a jen pro tento počítač (nesdílí se přes Google Disk). Aplikace se spustí po
+          přihlášení do Windows bez okna ovládání a s nonstop vysíláním hned vysílá kuželnu.</p>
       </fieldset>
 
       <div class="savebar">
@@ -612,6 +618,9 @@
           Nic dalšího se nevyplňuje.</li>
         <li><b>Aktualizace jsou automatické:</b> při každém spuštění si aplikace zkontroluje novou verzi, sama se
           aktualizuje a znovu spustí. Během vysílání se nikdy neaktualizuje.</li>
+        <li><b>Spouštění po zapnutí počítače:</b> Nastavení → Aplikace → <i>Spouštět po zapnutí počítače</i>.
+          Aplikace se pak po přihlášení do Windows spustí sama (bez okna ovládání) a začne vysílat kuželnu.
+          Má-li počítač heslo, musí se někdo přihlásit, nebo zapněte automatické přihlášení Windows.</li>
         <li>Notebook musí být ve stejné síti jako kamera a mít internet. Během vysílání sám neusne.</li>
         <li>Nová verze ke stažení je vždy na
           <a href="https://github.com/karbobrak/kuzelky-stream/releases/latest" target="_blank" rel="noopener">github.com/karbobrak/kuzelky-stream/releases</a>.</li>

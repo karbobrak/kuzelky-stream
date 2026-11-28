@@ -16,3 +16,6 @@ func Confirm(text string) bool { return true }
 func Version() string          { return "?" }
 
 func CloseHandle(uintptr) {}
+
+func AutoRun(string) (string, bool)   { return "", false }
+func SetAutoRun(string, string) error { return nil }

@@ -18,6 +18,9 @@ PŘENOS ZÁPASU:
 - Po zápase klikněte „Ukončit zápas“ – video zápasu zůstane na YouTube, dál se vysílá kuželna.
 - Mezi zápasy se na YouTube vysílá kuželna nonstop (spustí se samo se spuštěním aplikace).
 
+Počítač v kuželně: Nastavení → Aplikace → „Spouštět po zapnutí počítače“ – aplikace se pak
+po zapnutí počítače spustí sama a začne vysílat kuželnu.
+
 Aplikace se při každém spuštění sama aktualizuje na nejnovější verzi.
 Nová kopie ke stažení: https://github.com/karbobrak/kuzelky-stream/releases/latest
 

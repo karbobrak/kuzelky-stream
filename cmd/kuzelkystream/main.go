@@ -110,6 +110,7 @@ func main() {
 
 	a := app.New(dir, *cfgPath, cfg, ffmpeg, logger, logBuf)
 	a.KeepAwake = win.KeepAwake
+	setupAutoRun(a, logger, *cfgPath == filepath.Join(dir, "config.json"))
 	a.Version = version
 	a.UseBuiltinClient(oauthClientID, oauthClientSecret)
 	cloudCtx, stopCloud := context.WithCancel(context.Background())
@@ -188,6 +189,38 @@ func main() {
 	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancelFlush()
 	a.FlushCloud(flushCtx) // last changes to Google Drive
+}
+
+// autoRunName is the app's entry among the programs Windows starts after sign-in.
+const autoRunName = "KuzelkyStream"
+
+// setupAutoRun connects "Spouštět po zapnutí počítače" to the Windows Run key. Started that way the
+// app opens no browser window (-bez-prohlizece); nonstop broadcasting then puts the alley on air.
+// When the entry exists but points elsewhere (the folder was moved or copied), the copy started
+// with its own config.json takes it over, so the computer always starts the copy in use.
+func setupAutoRun(a *app.App, logger *log.Logger, defaultConfig bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	command := `"` + exe + `" -bez-prohlizece`
+	a.AutoRun = func() bool { _, ok := win.AutoRun(autoRunName); return ok }
+	a.SetAutoRun = func(on bool) error {
+		c := ""
+		if on {
+			c = command
+		}
+		if err := win.SetAutoRun(autoRunName, c); err != nil {
+			return fmt.Errorf("nelze změnit spouštění po zapnutí počítače: %w", err)
+		}
+		logger.Printf("spouštění po zapnutí počítače: %v", on)
+		return nil
+	}
+	if cur, ok := win.AutoRun(autoRunName); ok && cur != command && defaultConfig && update.IsRelease(version) {
+		if err := win.SetAutoRun(autoRunName, command); err == nil {
+			logger.Printf("spouštění po zapnutí počítače: cesta opravena na %s", exe)
+		}
+	}
 }
 
 // selfUpdate installs a newer release and starts it; true = this process should exit.

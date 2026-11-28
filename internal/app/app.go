@@ -26,6 +26,10 @@ type App struct {
 	ffmpeg  string
 	// KeepAwake is called with true while streaming (stop Windows from sleeping) and false after.
 	KeepAwake func(bool)
+	// AutoRun reports whether the app starts after Windows sign-in on this computer; SetAutoRun
+	// turns it on or off. Per computer (Windows registry), never shared through Google Drive.
+	AutoRun    func() bool
+	SetAutoRun func(on bool) error
 	// Version of the build (set by build.ps1 through -ldflags).
 	Version string
 
@@ -62,7 +66,8 @@ type App struct {
 
 func New(dir, cfgPath string, cfg config.Config, ffmpeg string, logger *log.Logger, buf *LogBuf) *App {
 	a := &App{Log: logger, LogBuf: buf, dir: dir, cfgPath: cfgPath, cfg: cfg, ffmpeg: ffmpeg,
-		KeepAwake: func(bool) {}}
+		KeepAwake: func(bool) {}, AutoRun: func() bool { return false },
+		SetAutoRun: func(bool) error { return errors.New("na tomto systému není k dispozici") }}
 	a.overlayOn.Store(cfg.Overlay.OnAtStart)
 	a.camFPS.Store(0.0)
 	a.cl.wake = make(chan struct{}, 1)

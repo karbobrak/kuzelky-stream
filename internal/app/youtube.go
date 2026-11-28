@@ -374,14 +374,32 @@ func (a *App) EndMatchBroadcast(ctx context.Context) error {
 }
 
 // AutoStart begins broadcasting when the app starts, if nonstop broadcasting is on and ready.
+// Right after the computer starts the network may not be up yet, so a failed start is tried again
+// (15 s, 30 s, 1 min, then every 2 min) for half an hour.
 func (a *App) AutoStart() {
-	cfg := a.Config()
-	if !cfg.YouTube.Nonstop || cfg.YouTube.Mode != "api" || !cfg.YouTube.APIReady() || cfg.Output.Target != "youtube" || a.Running() {
-		return
-	}
-	a.Log.Print("nonstop vysílání: spouštím automaticky")
-	if err := a.Start(); err != nil {
-		a.Log.Printf("nonstop vysílání se nespustilo: %v", err)
+	delay := 15 * time.Second
+	deadline := time.Now().Add(30 * time.Minute)
+	for try := 1; ; try++ {
+		cfg := a.Config()
+		if !cfg.YouTube.Nonstop || cfg.YouTube.Mode != "api" || !cfg.YouTube.APIReady() || cfg.Output.Target != "youtube" || a.Running() {
+			return
+		}
+		if try == 1 {
+			a.Log.Print("nonstop vysílání: spouštím automaticky")
+		} else {
+			a.Log.Printf("nonstop vysílání: %d. pokus o spuštění", try)
+		}
+		err := a.Start()
+		if err == nil {
+			return
+		}
+		if time.Now().Add(delay).After(deadline) {
+			a.Log.Printf("nonstop vysílání se nespustilo: %v – vzdávám, spusťte ho ručně", err)
+			return
+		}
+		a.Log.Printf("nonstop vysílání se nespustilo: %v – zkusím znovu za %v", err, delay)
+		time.Sleep(delay)
+		delay = min(2*delay, 2*time.Minute)
 	}
 }
 

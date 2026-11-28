@@ -479,3 +479,10 @@ oblasti místo okna konzole, napojení na automaty (snímání čítačů), expo
   „{domaci} – {hoste} ({datum})“). Vysílání do streamu (stejný klíč) běží pořád; při Začít přenos zápasu /
   Ukončit zápas se jen ukončí aktuální přenos (transition complete → video) a na stejný stream se naváže
   nový (`prenosDruh` zapas | nonstop). Aplikace začne vysílat sama po spuštění. Test: TestNonstopSwitching.
+- **Spouštění po zapnutí počítače (1.8.0)**: Nastavení → Aplikace → „Spouštět po zapnutí počítače“.
+  Zapíše `"<exe>" -bez-prohlizece` do `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (hodnota
+  `KuzelkyStream`, bez admin práv, jen pro tento počítač – není v `config.json` a nesdílí se přes Disk).
+  Po přihlášení do Windows se aplikace spustí bez okna ovládání a nonstop vysílání začne samo. Ukazuje-li
+  záznam jinam (přesunutá složka), vydaná verze s vlastním `config.json` ho při startu opraví na sebe.
+  Automatický start nonstop vysílání se při chybě (po startu PC ještě nejde síť) opakuje 15 s, 30 s, 1 min,
+  pak po 2 min, nejdéle 30 min. Test registru: TestAutoRunRoundTrip.
