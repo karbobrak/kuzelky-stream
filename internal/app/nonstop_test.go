@@ -60,13 +60,26 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.broadcasts[id] = &fakeBroadcast{Title: body.Snippet.Title, State: "ready"}
 		f.order = append(f.order, id)
 		fmt.Fprintf(w, `{"id":%q,"snippet":{"title":%q},"status":{"lifeCycleStatus":"ready"}}`, id, body.Snippet.Title)
+	case p == "liveBroadcasts" && r.Method == "DELETE":
+		delete(f.broadcasts, q.Get("id"))
+		w.WriteHeader(http.StatusNoContent)
+	case p == "liveBroadcasts" && q.Get("broadcastStatus") != "":
+		want := map[string]bool{"live": q.Get("broadcastStatus") == "active", "testing": q.Get("broadcastStatus") == "active",
+			"ready": q.Get("broadcastStatus") == "upcoming", "created": q.Get("broadcastStatus") == "upcoming"}
+		var items []string
+		for _, id := range f.order {
+			if b := f.broadcasts[id]; b != nil && want[b.State] {
+				items = append(items, fmt.Sprintf(`{"id":%q,"snippet":{"title":%q},"status":{"lifeCycleStatus":%q},"contentDetails":{"boundStreamId":%q}}`, id, b.Title, b.State, b.Stream))
+			}
+		}
+		fmt.Fprintf(w, `{"items":[%s]}`, strings.Join(items, ","))
 	case p == "liveBroadcasts":
 		b := f.broadcasts[q.Get("id")]
 		if b == nil {
 			io.WriteString(w, `{"items":[]}`)
 			return
 		}
-		fmt.Fprintf(w, `{"items":[{"id":%q,"snippet":{"title":%q},"status":{"lifeCycleStatus":%q}}]}`, q.Get("id"), b.Title, b.State)
+		fmt.Fprintf(w, `{"items":[{"id":%q,"snippet":{"title":%q},"status":{"lifeCycleStatus":%q},"contentDetails":{"boundStreamId":%q}}]}`, q.Get("id"), b.Title, b.State, b.Stream)
 	case p == "liveBroadcasts/bind":
 		b := f.broadcasts[q.Get("id")]
 		b.Stream = q.Get("streamId")
@@ -90,6 +103,9 @@ func (f *fakeYouTube) state(id string) (string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b := f.broadcasts[id]
+	if b == nil {
+		return "", "deleted"
+	}
 	return b.Title, b.State
 }
 
@@ -214,5 +230,36 @@ func TestSwitchUsesOtherStream(t *testing.T) {
 	y = a.Config().YouTube
 	if _, st := fy.state(y.BroadcastID); y.StreamID != "S1" || y.StreamID2 != "S2" || st != "live" {
 		t.Fatalf("alley again: streams %q/%q, state %q", y.StreamID, y.StreamID2, st)
+	}
+}
+
+// Broadcasts left waiting on the app's stream (a failed switch in 1.8.0 left several) are cleaned
+// up when a broadcast is set up: never-live ones deleted, a live one completed. A broadcast on
+// another stream (made in Studio) is left alone.
+func TestCleanupStrays(t *testing.T) {
+	fy := &fakeYouTube{broadcasts: map[string]*fakeBroadcast{}, streams: map[string]bool{"S1": false, "SX": false}}
+	fy.broadcasts["OLD1"] = &fakeBroadcast{Title: "zbytek 1", State: "ready", Stream: "S1"}
+	fy.broadcasts["OLD2"] = &fakeBroadcast{Title: "zbytek 2", State: "live", Stream: "S1"}
+	fy.broadcasts["OTHER"] = &fakeBroadcast{Title: "ze Studia", State: "ready", Stream: "SX"}
+	fy.order = []string{"OLD1", "OLD2", "OTHER"}
+	srv := httptest.NewServer(fy)
+	defer srv.Close()
+	google.SetBaseURLForTest(srv.URL)
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.YouTube.ClientID, cfg.YouTube.ClientSecret, cfg.YouTube.RefreshToken = "id", "secret", "YT"
+	cfg.YouTube.StreamID = "S1"
+	a := New(dir, filepath.Join(dir, "config.json"), cfg, "ffmpeg", log.New(io.Discard, "", 0), NewLogBuf(10))
+	if err := a.prepareYouTube(t.Context(), a.Config(), false); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"OLD1": "deleted", "OLD2": "complete", "OTHER": "ready"} {
+		if _, st := fy.state(id); st != want {
+			t.Errorf("%s: %q, want %q", id, st, want)
+		}
+	}
+	if _, st := fy.state(a.Config().YouTube.BroadcastID); st != "live" {
+		t.Errorf("new broadcast %q", st)
 	}
 }

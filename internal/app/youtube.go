@@ -120,22 +120,54 @@ func (a *App) broadcastTitle(cfg config.Config, kind string) string {
 	return expandTitle(t, time.Now(), a.matchTitleFields())
 }
 
-// endOnYouTube completes a broadcast that is live (it becomes a video); one that never went live
-// stays in Studio as upcoming.
+// endOnYouTube completes a broadcast that is live (it becomes a video) and deletes one that never
+// went live: left waiting on the stream it would start by itself with the next video, and two
+// waiting broadcasts on one stream make YouTube refuse to start either (invalidTransition).
 func (a *App) endOnYouTube(ctx context.Context, cl *google.Client, id string) error {
 	cur, err := cl.GetBroadcast(ctx, id)
 	if err != nil || cur == nil || cur.Ended() {
 		return err
 	}
-	if cur.LifeCycle != "live" {
-		a.Log.Printf("YouTube: přenos „%s“ nebyl živě (stav %s) – ponechávám ho ve Studiu", cur.Title, cur.LifeCycle)
+	return a.endBroadcast(ctx, cl, *cur)
+}
+
+func (a *App) endBroadcast(ctx context.Context, cl *google.Client, b google.Broadcast) error {
+	if b.LifeCycle != "live" {
+		if err := cl.DeleteBroadcast(ctx, b.ID); err != nil {
+			return fmt.Errorf("YouTube: přenos, který nebyl živě, nelze smazat: %w", err)
+		}
+		a.Log.Printf("YouTube: přenos „%s“ nebyl živě (stav %s) – smazán", b.Title, b.LifeCycle)
 		return nil
 	}
-	if err := cl.Transition(ctx, id, "complete"); err != nil {
+	if err := cl.Transition(ctx, b.ID, "complete"); err != nil {
 		return fmt.Errorf("YouTube: přenos nelze ukončit: %w", err)
 	}
-	a.Log.Printf("YouTube: přenos „%s“ ukončen (zůstane jako video)", cur.Title)
+	a.Log.Printf("YouTube: přenos „%s“ ukončen (zůstane jako video)", b.Title)
 	return nil
+}
+
+// cleanupStrays ends or deletes every other not-yet-ended broadcast bound to the app's streams
+// (left over from a failed switch or an older version): the stream must feed only keep.
+// Errors are only logged – the broadcast itself is ready.
+func (a *App) cleanupStrays(ctx context.Context, cl *google.Client, keep string) {
+	y := a.Config().YouTube
+	ours := func(s string) bool { return s != "" && (s == y.StreamID || s == y.StreamID2) }
+	for _, status := range []string{"active", "upcoming"} {
+		list, err := cl.ListBroadcasts(ctx, status)
+		if err != nil {
+			a.Log.Printf("YouTube: seznam přenosů nelze načíst: %v", err)
+			return
+		}
+		for _, b := range list {
+			if b.ID == keep || b.Ended() || !ours(b.BoundStream) {
+				continue
+			}
+			a.Log.Printf("YouTube: na streamu visí další přenos „%s“ %s (stav %s) – uklízím ho", b.Title, b.WatchURL(), b.LifeCycle)
+			if err := a.endBroadcast(ctx, cl, b); err != nil {
+				a.Log.Print(err)
+			}
+		}
+	}
 }
 
 func ytClient(y config.YouTube) *google.Client {
@@ -222,6 +254,7 @@ func (a *App) prepareYouTube(ctx context.Context, cfg config.Config, switching b
 	a.yt.mu.Lock()
 	a.yt.broadcast, a.yt.ingest, a.yt.lastErr, a.yt.activeFor, a.yt.badTrans = b, st, "", 0, 0
 	a.yt.mu.Unlock()
+	a.cleanupStrays(ctx, cl, b.ID)
 	return nil
 }
 
@@ -525,16 +558,7 @@ func (a *App) EndBroadcast(ctx context.Context) error {
 	if cur == nil || cur.Ended() {
 		return nil
 	}
-	if cur.LifeCycle == "live" {
-		if err := cl.Transition(ctx, b.ID, "complete"); err != nil {
-			return fmt.Errorf("YouTube: přenos nelze ukončit: %w", err)
-		}
-		a.Log.Printf("YouTube: přenos „%s“ ukončen", cur.Title)
-		return nil
-	}
-	// Never went live: YouTube cannot "complete" it; it stays in Studio as upcoming (harmless).
-	a.Log.Printf("YouTube: přenos „%s“ nebyl živě (stav %s) – ponechávám ho ve Studiu", cur.Title, cur.LifeCycle)
-	return nil
+	return a.endBroadcast(ctx, cl, *cur)
 }
 
 // ---------------------------------------------------------------- sign-in

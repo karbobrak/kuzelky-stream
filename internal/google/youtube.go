@@ -129,6 +129,7 @@ type Broadcast struct {
 	// MonitorStream: YouTube requires ready → testing → live when the monitor stream is on.
 	MonitorStream bool
 	AutoStart     bool
+	BoundStream   string // the stream the broadcast takes its video from
 }
 
 func (b Broadcast) WatchURL() string { return "https://www.youtube.com/watch?v=" + b.ID }
@@ -146,7 +147,8 @@ type liveBroadcast struct {
 		PrivacyStatus   string `json:"privacyStatus"`
 	} `json:"status"`
 	ContentDetails struct {
-		EnableAutoStart bool `json:"enableAutoStart"`
+		EnableAutoStart bool   `json:"enableAutoStart"`
+		BoundStreamID   string `json:"boundStreamId"`
 		MonitorStream   struct {
 			EnableMonitorStream bool `json:"enableMonitorStream"`
 		} `json:"monitorStream"`
@@ -155,7 +157,33 @@ type liveBroadcast struct {
 
 func (b liveBroadcast) toBroadcast() Broadcast {
 	return Broadcast{ID: b.ID, Title: b.Snippet.Title, Privacy: b.Status.PrivacyStatus, LifeCycle: b.Status.LifeCycleStatus,
-		MonitorStream: b.ContentDetails.MonitorStream.EnableMonitorStream, AutoStart: b.ContentDetails.EnableAutoStart}
+		MonitorStream: b.ContentDetails.MonitorStream.EnableMonitorStream, AutoStart: b.ContentDetails.EnableAutoStart,
+		BoundStream: b.ContentDetails.BoundStreamID}
+}
+
+// ListBroadcasts returns the channel's broadcasts with status "upcoming" or "active".
+func (c *Client) ListBroadcasts(ctx context.Context, status string) ([]Broadcast, error) {
+	var r struct {
+		Items []liveBroadcast `json:"items"`
+	}
+	q := url.Values{"part": {"id,snippet,status,contentDetails"}, "broadcastStatus": {status}, "maxResults": {"50"}}
+	if err := c.call(ctx, "GET", "liveBroadcasts", q, nil, &r); err != nil {
+		return nil, err
+	}
+	out := make([]Broadcast, 0, len(r.Items))
+	for _, b := range r.Items {
+		out = append(out, b.toBroadcast())
+	}
+	return out, nil
+}
+
+// DeleteBroadcast removes a broadcast (for one that never went live: there is no video to keep).
+func (c *Client) DeleteBroadcast(ctx context.Context, id string) error {
+	err := c.call(ctx, "DELETE", "liveBroadcasts", url.Values{"id": {id}}, nil, nil)
+	if isNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // IsInvalidTransition reports the API's "invalidTransition" error.

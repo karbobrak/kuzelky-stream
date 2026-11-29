@@ -496,3 +496,9 @@ oblasti místo okna konzole, napojení na automaty (snímání čítačů), expo
   ukončený přenos za „ukončený mimo aplikaci“ a nezakládá další. Přenos zápasu má vždy v názvu týmy: když
   `nazevPrenosu` neobsahuje {domaci}, {hoste} ani {utkani}, použije se „{domaci} – {hoste} ({datum})“.
   Test: TestSwitchUsesOtherStream.
+- **Úklid visících přenosů (1.8.2)**: přenos, který nikdy nebyl živě, se při ukončení **smaže** (dřív zůstal
+  ve Studiu jako naplánovaný – s autostartem a navázaný na stream se pak sám spustil s dalším videem, takže
+  běžely dva přenosy naráz; a dva čekající přenosy na jednom streamu způsobí, že YouTube odmítne spustit
+  kterýkoli z nich). Při každém založení/navázání přenosu se navíc projdou přenosy kanálu (upcoming,
+  active) a každý jiný než aktuální, navázaný na `streamId` nebo `streamId2`, se ukončí (živý → video)
+  nebo smaže (nebyl živě). Přenosy na jiných streamech (ze Studia) zůstanou. Test: TestCleanupStrays.
