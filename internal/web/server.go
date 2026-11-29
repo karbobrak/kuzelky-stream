@@ -414,6 +414,7 @@ func (s *Server) readSettings(r *http.Request) (config.Config, error) {
 	// Managed by the app (sign-in), never taken from the form.
 	c.YouTube.RefreshToken, c.YouTube.ChannelID = saved.YouTube.RefreshToken, saved.YouTube.ChannelID
 	c.YouTube.ChannelTitle, c.YouTube.StreamID = saved.YouTube.ChannelTitle, saved.YouTube.StreamID
+	c.YouTube.StreamID2 = saved.YouTube.StreamID2
 	c.Cloud.Scopes, c.Cloud.FolderID, c.Cloud.SheetID = saved.Cloud.Scopes, saved.Cloud.FolderID, saved.Cloud.SheetID
 	c.Cloud.RefreshToken, c.Cloud.Account = saved.Cloud.RefreshToken, saved.Cloud.Account
 	c.YouTube.BroadcastID = saved.YouTube.BroadcastID

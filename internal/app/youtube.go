@@ -19,15 +19,20 @@ import (
 // what YouTube reports about it. The broadcast id is kept in data\prenos.json, so stopping the stream
 // or restarting the app continues the same broadcast at the same address until it is ended.
 type ytState struct {
-	mu         sync.Mutex
-	broadcast  *google.Broadcast
-	health     google.StreamHealth
-	ingest     google.Stream // address + key of the reusable stream
-	lastErr    string
-	logins     map[string]*google.Login
-	activeFor  int    // consecutive polls with the stream active while the broadcast is not live
-	idleFor    int    // consecutive polls where YouTube gets no video although we stream
-	kicked     string // broadcast whose connection was already re-opened because of idleFor
+	mu        sync.Mutex
+	broadcast *google.Broadcast
+	health    google.StreamHealth
+	ingest    google.Stream // address + key of the reusable stream
+	lastErr   string
+	logins    map[string]*google.Login
+	activeFor int    // consecutive polls with the stream active while the broadcast is not live
+	idleFor   int    // consecutive polls where YouTube gets no video although we stream
+	kicked    string // broadcast whose connection was already re-opened because of idleFor
+	badTrans  int    // consecutive "invalidTransition" refusals for the current broadcast
+	moved     string // broadcast already moved to the other stream because of badTrans
+	// op serializes the YouTube operations that change the broadcast (start, switch, the monitor's
+	// poll), so the poll never acts on a broadcast that a switch has just ended.
+	op         sync.Mutex
 	lastIssues string // last logged YouTube remarks
 }
 
@@ -104,7 +109,15 @@ func (a *App) broadcastTitle(cfg config.Config, kind string) string {
 		}
 		return expandTitle(t, time.Now(), a.matchTitleFields())
 	}
-	return expandTitle(cfg.YouTube.Title, time.Now(), a.matchTitleFields())
+	t := cfg.YouTube.Title
+	a.mt.mu.Lock()
+	open := a.mt.cur != nil
+	a.mt.mu.Unlock()
+	if open && !strings.Contains(t, "{domaci}") && !strings.Contains(t, "{hoste}") && !strings.Contains(t, "{utkani}") {
+		// A match broadcast must say who plays (e.g. a title kept from before match broadcasts).
+		t = config.DefaultMatchTitle
+	}
+	return expandTitle(t, time.Now(), a.matchTitleFields())
 }
 
 // endOnYouTube completes a broadcast that is live (it becomes a video); one that never went live
@@ -158,19 +171,15 @@ func expandTitle(t string, now time.Time, fields map[string]string) string {
 
 // prepareYouTube makes sure there is a reusable stream and a broadcast bound to it, and remembers
 // the ingest address and key for the encoder. Called before the encoder starts (API mode only).
-func (a *App) prepareYouTube(ctx context.Context, cfg config.Config) error {
+//
+// switching = the encoder is sending while the broadcast changes: a new broadcast then goes over
+// the other stream (see config.YouTube.StreamID2), because YouTube will not start it on the stream
+// whose broadcast was just ended.
+func (a *App) prepareYouTube(ctx context.Context, cfg config.Config, switching bool) error {
 	cl := ytClient(cfg.YouTube)
-	st, err := cl.EnsureStream(ctx, cfg.YouTube.StreamID)
-	if err != nil {
-		return fmt.Errorf("YouTube stream: %w", err)
-	}
-	if st.ID != cfg.YouTube.StreamID {
-		a.Log.Printf("YouTube: založen nový stream %s", st.ID)
-		a.updateYouTubeConfig(func(y *config.YouTube) { y.StreamID = st.ID })
-	}
-
 	kind := a.desiredKind(cfg)
 	var b *google.Broadcast
+	var err error
 	if id := a.loadSavedBroadcast(); id != "" {
 		if b, err = cl.GetBroadcast(ctx, id); err != nil {
 			return fmt.Errorf("YouTube přenos: %w", err)
@@ -190,7 +199,8 @@ func (a *App) prepareYouTube(ctx context.Context, cfg config.Config) error {
 			b = nil
 		}
 	}
-	if b == nil {
+	created := b == nil
+	if created {
 		nb, err := cl.CreateBroadcast(ctx, a.broadcastTitle(cfg, kind), cfg.YouTube.Privacy)
 		if err != nil {
 			return fmt.Errorf("YouTube: nelze založit přenos: %w", err)
@@ -200,14 +210,73 @@ func (a *App) prepareYouTube(ctx context.Context, cfg config.Config) error {
 	} else {
 		a.Log.Printf("YouTube: pokračuji v přenosu „%s“ %s (stav %s)", b.Title, b.WatchURL(), b.LifeCycle)
 	}
+	st, err := a.pickStream(ctx, cl, switching && created)
+	if err != nil {
+		return err
+	}
 	// Binding is idempotent; doing it every time also repairs a broadcast unbound in Studio.
 	if err := cl.Bind(ctx, b.ID, st.ID); err != nil {
 		return fmt.Errorf("YouTube: nelze propojit přenos se streamem: %w", err)
 	}
 	a.saveBroadcastKind(b, kind)
 	a.yt.mu.Lock()
-	a.yt.broadcast, a.yt.ingest, a.yt.lastErr, a.yt.activeFor = b, st, "", 0
+	a.yt.broadcast, a.yt.ingest, a.yt.lastErr, a.yt.activeFor, a.yt.badTrans = b, st, "", 0, 0
 	a.yt.mu.Unlock()
+	return nil
+}
+
+// pickStream returns the stream to send to: the current one, or with other the second one, which
+// then becomes the current one (created on first use).
+func (a *App) pickStream(ctx context.Context, cl *google.Client, other bool) (google.Stream, error) {
+	y := a.Config().YouTube
+	id := y.StreamID
+	if other {
+		id = y.StreamID2
+		if id == y.StreamID {
+			id = ""
+		}
+	}
+	st, err := cl.EnsureStream(ctx, id)
+	if err != nil {
+		return google.Stream{}, fmt.Errorf("YouTube stream: %w", err)
+	}
+	switch {
+	case other:
+		if st.ID != id {
+			a.Log.Printf("YouTube: založen druhý stream %s", st.ID)
+		}
+		a.Log.Printf("YouTube: nový přenos poběží přes stream %s (na předchozím doznívá ukončený přenos)", st.ID)
+		a.updateYouTubeConfig(func(c *config.YouTube) { c.StreamID, c.StreamID2 = st.ID, y.StreamID })
+	case st.ID != y.StreamID:
+		a.Log.Printf("YouTube: založen nový stream %s", st.ID)
+		a.updateYouTubeConfig(func(c *config.YouTube) { c.StreamID = st.ID })
+	}
+	return st, nil
+}
+
+// reconnect sends the encoder to the current stream (address and key may have changed).
+func (a *App) reconnect(msg string) {
+	if e := a.engine(); e != nil {
+		a.Log.Print(msg)
+		e.SetConfig(a.runtime(a.Config()))
+		e.RestartOutput()
+	}
+}
+
+// moveToOtherStream binds a broadcast that YouTube refuses to start to the other stream and
+// reconnects the encoder there (call with a.yt.op held).
+func (a *App) moveToOtherStream(ctx context.Context, cl *google.Client, b *google.Broadcast) error {
+	st, err := a.pickStream(ctx, cl, true)
+	if err != nil {
+		return err
+	}
+	if err := cl.Bind(ctx, b.ID, st.ID); err != nil {
+		return fmt.Errorf("YouTube: nelze propojit přenos se streamem: %w", err)
+	}
+	a.yt.mu.Lock()
+	a.yt.ingest, a.yt.activeFor, a.yt.badTrans = st, 0, 0
+	a.yt.mu.Unlock()
+	a.reconnect("YouTube: navazuji spojení na druhý stream")
 	return nil
 }
 
@@ -221,15 +290,21 @@ func (a *App) monitorYouTube(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		cfg := a.Config()
-		if cfg.YouTube.Mode != "api" {
+		if a.Config().YouTube.Mode != "api" {
 			return
 		}
-		a.pollYouTube(ctx, cfg)
+		a.pollYouTube(ctx)
 	}
 }
 
-func (a *App) pollYouTube(ctx context.Context, cfg config.Config) {
+func (a *App) pollYouTube(ctx context.Context) {
+	// Not while a switch runs: the broadcast it ends would look "ended outside the app".
+	a.yt.op.Lock()
+	defer a.yt.op.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	cfg := a.Config()
 	cl := ytClient(cfg.YouTube)
 	a.yt.mu.Lock()
 	cur := a.yt.broadcast
@@ -251,7 +326,7 @@ func (a *App) pollYouTube(ctx context.Context, cfg config.Config) {
 	if b == nil || b.Ended() {
 		// Ended or deleted outside the app (YouTube Studio). Keep viewers served: start a new one.
 		a.Log.Print("YouTube: přenos byl ukončen mimo aplikaci – zakládám nový (bude mít novou adresu)")
-		if err := a.switchBroadcast(ctx, cfg); err != nil {
+		if err := a.switchLocked(ctx); err != nil {
 			a.setYTError(err)
 		}
 		return
@@ -306,6 +381,26 @@ func (a *App) pollYouTube(ctx context.Context, cfg config.Config) {
 			a.Log.Printf("YouTube: přepnutí selhalo: %v", err)
 			a.setYTError(err)
 		}
+		// Refused again and again although video flows: YouTube ties this stream to an ended
+		// broadcast. Move the broadcast to the other stream (once per broadcast).
+		a.yt.mu.Lock()
+		if google.IsInvalidTransition(err) {
+			a.yt.badTrans++
+		} else {
+			a.yt.badTrans = 0
+		}
+		move := a.yt.badTrans >= 2 && a.yt.moved != b.ID
+		if move {
+			a.yt.moved = b.ID
+		}
+		a.yt.mu.Unlock()
+		if move {
+			a.Log.Printf("YouTube: přenos „%s“ nejde na tomto streamu spustit – přesouvám ho na druhý stream", b.Title)
+			if err := a.moveToOtherStream(ctx, cl, b); err != nil {
+				a.Log.Printf("YouTube: přesun na druhý stream selhal: %v", err)
+				a.setYTError(err)
+			}
+		}
 	}
 	// Log YouTube's remarks only when they change (they repeat on every poll).
 	key := strings.Join(h.Issues, "\n")
@@ -327,6 +422,8 @@ func (a *App) StartMatchBroadcast(ctx context.Context) error {
 	if !a.Running() {
 		return a.Start()
 	}
+	a.yt.op.Lock()
+	defer a.yt.op.Unlock()
 	cfg := a.Config()
 	if cfg.YouTube.Mode != "api" || cfg.Output.Target != "youtube" {
 		return nil
@@ -334,20 +431,17 @@ func (a *App) StartMatchBroadcast(ctx context.Context) error {
 	if cfg.YouTube.BroadcastKind == KindMatch && a.desiredKind(cfg) == KindMatch {
 		return nil // already the match broadcast
 	}
-	return a.switchBroadcast(ctx, cfg)
+	return a.switchLocked(ctx)
 }
 
-// switchBroadcast ends the current broadcast and binds a new one while streaming. After a
-// broadcast is completed YouTube stops taking video on the open connection, so the new one would
-// stay "upcoming": the connection is opened again (a few seconds' gap) to start it.
-func (a *App) switchBroadcast(ctx context.Context, cfg config.Config) error {
-	if err := a.prepareYouTube(ctx, cfg); err != nil {
+// switchLocked ends the current broadcast and binds a new one while streaming (call with a.yt.op
+// held). YouTube does not start a new broadcast on the stream whose broadcast was just ended, so
+// the new one goes over the other stream and the encoder reconnects there (a few seconds' gap).
+func (a *App) switchLocked(ctx context.Context) error {
+	if err := a.prepareYouTube(ctx, a.Config(), a.Running()); err != nil {
 		return err
 	}
-	if e := a.engine(); e != nil {
-		a.Log.Print("YouTube: nový přenos – znovu navazuji spojení, aby se spustil")
-		e.RestartOutput()
-	}
+	a.reconnect("YouTube: nový přenos – navazuji spojení na jeho stream")
 	return nil
 }
 
@@ -361,7 +455,9 @@ func (a *App) EndMatchBroadcast(ctx context.Context) error {
 		return a.EndBroadcast(ctx)
 	}
 	if a.Running() {
-		return a.switchBroadcast(ctx, a.Config()) // ends the match broadcast, starts the alley one
+		a.yt.op.Lock()
+		defer a.yt.op.Unlock()
+		return a.switchLocked(ctx) // ends the match broadcast, starts the alley one
 	}
 	// Not streaming: just end the match broadcast; the next start is the alley.
 	if id := a.loadSavedBroadcast(); id != "" && cfg.YouTube.APIReady() {
@@ -516,7 +612,7 @@ func (a *App) FinishLogin(ctx context.Context, state, code string) (string, erro
 	}
 	a.updateConfig(func(c *config.Config) {
 		if c.YouTube.ChannelID != ch.ID {
-			c.YouTube.StreamID = "" // a different channel needs its own stream
+			c.YouTube.StreamID, c.YouTube.StreamID2 = "", "" // a different channel needs its own streams
 		}
 		c.YouTube.RefreshToken, c.YouTube.ChannelID, c.YouTube.ChannelTitle = refresh, ch.ID, ch.Title
 	})
@@ -535,6 +631,7 @@ func (a *App) LogoutDrive() {
 func (a *App) Logout() {
 	a.updateConfig(func(c *config.Config) {
 		c.YouTube.RefreshToken, c.YouTube.ChannelID, c.YouTube.ChannelTitle, c.YouTube.StreamID = "", "", "", ""
+		c.YouTube.StreamID2 = ""
 	})
 	a.saveBroadcast(nil)
 	a.yt.mu.Lock()

@@ -486,3 +486,13 @@ oblasti místo okna konzole, napojení na automaty (snímání čítačů), expo
   záznam jinam (přesunutá složka), vydaná verze s vlastním `config.json` ho při startu opraví na sebe.
   Automatický start nonstop vysílání se při chybě (po startu PC ještě nejde síť) opakuje 15 s, 30 s, 1 min,
   pak po 2 min, nejdéle 30 min. Test registru: TestAutoRunRoundTrip.
+- **Přepnutí přenosu přes druhý stream (1.8.1)**: po ukončení přenosu YouTube na stejném streamu dál
+  přiřazuje příchozí video ukončenému přenosu – nový přenos zůstal „naplánovaný“ a každé přepnutí na živé
+  vrátilo `invalidTransition` (záznam z kuželny 29. 11. 2026). Nový přenos založený během vysílání (začátek
+  i konec zápasu, přenos ukončený mimo aplikaci) se proto naváže na druhý opakovaně použitelný stream
+  (`youtube.streamId2`, založí se při prvním přepnutí) a kodér se přepojí na jeho klíč; streamy se střídají.
+  Pojistka: dvakrát odmítnuté přepnutí na živé přesune přenos na druhý stream (jednou na přenos).
+  Kontrola přenosu (každých 15 s) běží výhradně vůči přepínání (`ytState.op`), takže už nepovažuje právě
+  ukončený přenos za „ukončený mimo aplikaci“ a nezakládá další. Přenos zápasu má vždy v názvu týmy: když
+  `nazevPrenosu` neobsahuje {domaci}, {hoste} ani {utkani}, použije se „{domaci} – {hoste} ({datum})“.
+  Test: TestSwitchUsesOtherStream.

@@ -17,12 +17,15 @@ import (
 	"kuzelkystream/internal/match"
 )
 
-// fakeYouTube: one reusable stream and broadcasts that go live as soon as they are bound (as
-// with auto-start while video is flowing).
+// fakeYouTube: reusable streams and broadcasts that go live as soon as they are bound (as with
+// auto-start while video is flowing) – except on a stream whose broadcast was ended while the
+// encoder kept sending ("tainted"), as the real YouTube does.
 type fakeYouTube struct {
 	mu         sync.Mutex
 	broadcasts map[string]*fakeBroadcast
 	order      []string
+	streams    map[string]bool // id → tainted
+	sending    bool            // the encoder keeps the connection open across a switch
 }
 
 type fakeBroadcast struct {
@@ -37,8 +40,17 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/token":
 		io.WriteString(w, `{"access_token":"A","expires_in":3600}`)
+	case p == "liveStreams" && r.Method == "POST":
+		id := fmt.Sprintf("S%d", len(f.streams)+1)
+		f.streams[id] = false
+		fmt.Fprintf(w, `{"id":%q,"cdn":{"ingestionInfo":{"streamName":"key-%s","ingestionAddress":"rtmp://x"}}}`, id, id)
 	case p == "liveStreams":
-		io.WriteString(w, `{"items":[{"id":"S1","cdn":{"ingestionInfo":{"streamName":"key","ingestionAddress":"rtmp://x"}},"status":{"streamStatus":"active"}}]}`)
+		id := q.Get("id")
+		if _, ok := f.streams[id]; !ok {
+			io.WriteString(w, `{"items":[]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"items":[{"id":%q,"cdn":{"ingestionInfo":{"streamName":"key-%s","ingestionAddress":"rtmp://x"}},"status":{"streamStatus":"active"}}]}`, id, id)
 	case p == "liveBroadcasts" && r.Method == "POST":
 		var body struct {
 			Snippet struct{ Title string } `json:"snippet"`
@@ -57,10 +69,17 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"items":[{"id":%q,"snippet":{"title":%q},"status":{"lifeCycleStatus":%q}}]}`, q.Get("id"), b.Title, b.State)
 	case p == "liveBroadcasts/bind":
 		b := f.broadcasts[q.Get("id")]
-		b.Stream, b.State = q.Get("streamId"), "live"
+		b.Stream = q.Get("streamId")
+		if !f.streams[b.Stream] {
+			b.State = "live"
+		}
 		io.WriteString(w, `{}`)
 	case p == "liveBroadcasts/transition":
-		f.broadcasts[q.Get("id")].State = q.Get("broadcastStatus")
+		b := f.broadcasts[q.Get("id")]
+		if q.Get("broadcastStatus") == "complete" && f.sending {
+			f.streams[b.Stream] = true
+		}
+		b.State = q.Get("broadcastStatus")
 		io.WriteString(w, `{}`)
 	default:
 		w.WriteHeader(404)
@@ -77,7 +96,7 @@ func (f *fakeYouTube) state(id string) (string, string) {
 // Alley (nonstop) → match → alley: every switch ends the previous broadcast (a video) and binds a
 // new one to the same stream; the match broadcast is titled after the match.
 func TestNonstopSwitching(t *testing.T) {
-	fy := &fakeYouTube{broadcasts: map[string]*fakeBroadcast{}}
+	fy := &fakeYouTube{broadcasts: map[string]*fakeBroadcast{}, streams: map[string]bool{"S1": false}}
 	srv := httptest.NewServer(fy)
 	defer srv.Close()
 	google.SetBaseURLForTest(srv.URL)
@@ -90,7 +109,7 @@ func TestNonstopSwitching(t *testing.T) {
 	ctx := t.Context()
 
 	// No match open: the alley.
-	if err := a.prepareYouTube(ctx, a.Config()); err != nil {
+	if err := a.prepareYouTube(ctx, a.Config(), false); err != nil {
 		t.Fatal(err)
 	}
 	if c := a.Config().YouTube; c.BroadcastID != "B1" || c.BroadcastKind != KindNonstop {
@@ -106,7 +125,7 @@ func TestNonstopSwitching(t *testing.T) {
 	if err := a.NewMatch(m); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.prepareYouTube(ctx, a.Config()); err != nil {
+	if err := a.prepareYouTube(ctx, a.Config(), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, st := fy.state("B1"); st != "complete" {
@@ -136,10 +155,64 @@ func TestNonstopSwitching(t *testing.T) {
 		t.Fatal("match still open after its end")
 	}
 	// The next start is the alley again.
-	if err := a.prepareYouTube(ctx, a.Config()); err != nil {
+	if err := a.prepareYouTube(ctx, a.Config(), false); err != nil {
 		t.Fatal(err)
 	}
 	if c := a.Config().YouTube; c.BroadcastID != "B3" || c.BroadcastKind != KindNonstop {
 		t.Fatalf("after the match: %q %q", c.BroadcastID, c.BroadcastKind)
+	}
+}
+
+// A match started while the alley is on air: the match broadcast goes over the second stream
+// (the first one still carries the ended alley broadcast) and goes live; the next switch goes back
+// to the first stream. A title without team fields still names the teams.
+func TestSwitchUsesOtherStream(t *testing.T) {
+	fy := &fakeYouTube{broadcasts: map[string]*fakeBroadcast{}, streams: map[string]bool{"S1": false}, sending: true}
+	srv := httptest.NewServer(fy)
+	defer srv.Close()
+	google.SetBaseURLForTest(srv.URL)
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.YouTube.ClientID, cfg.YouTube.ClientSecret, cfg.YouTube.RefreshToken = "id", "secret", "YT"
+	cfg.YouTube.StreamID, cfg.YouTube.Nonstop = "S1", true
+	cfg.YouTube.Title = "Kuželky – přímý přenos {datum}"
+	a := New(dir, filepath.Join(dir, "config.json"), cfg, "ffmpeg", log.New(io.Discard, "", 0), NewLogBuf(10))
+	ctx := t.Context()
+
+	if err := a.prepareYouTube(ctx, a.Config(), false); err != nil {
+		t.Fatal(err)
+	}
+	m := match.New(cfg.Rules)
+	m.Home.Name, m.Away.Name = "KK Kolín", "SKK Přelouč"
+	if err := a.NewMatch(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.prepareYouTube(ctx, a.Config(), true); err != nil {
+		t.Fatal(err)
+	}
+	y := a.Config().YouTube
+	title, st := fy.state(y.BroadcastID)
+	if y.StreamID != "S2" || y.StreamID2 != "S1" || st != "live" {
+		t.Fatalf("match broadcast: streams %q/%q, state %q", y.StreamID, y.StreamID2, st)
+	}
+	if !strings.HasPrefix(title, "KK Kolín – SKK Přelouč (") {
+		t.Fatalf("match title %q", title)
+	}
+	if k := a.runtime(a.Config()).YouTube.Key; k != "key-S2" {
+		t.Fatalf("encoder key %q, want the second stream's", k)
+	}
+
+	// End of the match while streaming: the alley goes back over S1, which is idle by now.
+	fy.mu.Lock()
+	fy.streams["S1"] = false
+	fy.mu.Unlock()
+	a.CloseMatch()
+	if err := a.prepareYouTube(ctx, a.Config(), true); err != nil {
+		t.Fatal(err)
+	}
+	y = a.Config().YouTube
+	if _, st := fy.state(y.BroadcastID); y.StreamID != "S1" || y.StreamID2 != "S2" || st != "live" {
+		t.Fatalf("alley again: streams %q/%q, state %q", y.StreamID, y.StreamID2, st)
 	}
 }

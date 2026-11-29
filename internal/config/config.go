@@ -73,6 +73,10 @@ type YouTube struct {
 	ChannelID    string `json:"kanalId"`
 	ChannelTitle string `json:"kanal"`
 	StreamID     string `json:"streamId"`
+	// StreamID2 is a second reusable stream. A new broadcast started while streaming goes over the
+	// stream that is not in use: on the one just used YouTube keeps the incoming video tied to the
+	// ended broadcast and refuses to start the new one (invalidTransition).
+	StreamID2 string `json:"streamId2,omitempty"`
 	// The broadcast in progress (fixed address until it is ended), shared by all computers.
 	BroadcastID string `json:"prenosId,omitempty"`
 	// BroadcastKind of that broadcast: "zapas" (a match, with the score) or "nonstop" (the alley

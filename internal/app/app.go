@@ -147,7 +147,9 @@ func (a *App) Start() error {
 	if useAPI {
 		// Outside a.mu: the API calls take a few seconds and the status page must stay responsive.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err := a.prepareYouTube(ctx, cfg)
+		a.yt.op.Lock()
+		err := a.prepareYouTube(ctx, a.Config(), false)
+		a.yt.op.Unlock()
 		cancel()
 		if err != nil {
 			a.setYTError(err)
