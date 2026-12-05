@@ -2,6 +2,7 @@ package google
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -138,5 +139,19 @@ func TestAuthURL(t *testing.T) {
 		if !strings.Contains(u, want) {
 			t.Errorf("auth URL missing %s: %s", want, u)
 		}
+	}
+}
+
+func TestQuotaExceeded(t *testing.T) {
+	err := fmt.Errorf("YouTube přenos: %w", &APIError{Status: 403, Reason: "quotaExceeded",
+		Message: `The request cannot be completed because you have exceeded your <a href="/youtube/data/getting-started#quota">quota</a>.`})
+	if !IsQuotaExceeded(err) {
+		t.Fatal("quotaExceeded not recognized")
+	}
+	if strings.Contains(err.Error(), "<a") {
+		t.Fatalf("HTML in the message: %s", err)
+	}
+	if IsQuotaExceeded(&APIError{Status: 403, Reason: "forbidden"}) {
+		t.Fatal("forbidden taken for quota")
 	}
 }

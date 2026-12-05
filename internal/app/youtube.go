@@ -34,6 +34,7 @@ type ytState struct {
 	// poll), so the poll never acts on a broadcast that a switch has just ended.
 	op         sync.Mutex
 	lastIssues string // last logged YouTube remarks
+	quota      bool   // the API quota is used up (logged once)
 }
 
 type savedBroadcast struct {
@@ -313,29 +314,41 @@ func (a *App) moveToOtherStream(ctx context.Context, cl *google.Client, b *googl
 	return nil
 }
 
+// Poll intervals. Every poll costs 2 units of the YouTube API daily quota (10 000): polling every
+// 15 s around the clock (nonstop broadcast) used 11 520 units a day and ran out of quota, after
+// which no broadcast could be switched or ended. A live, healthy broadcast is polled once a minute
+// (2 880 units a day), leaving plenty for switching broadcasts (about 200 units each).
+const (
+	pollFast  = 15 * time.Second // broadcast not live yet, no video, or a problem: react quickly
+	pollLive  = 60 * time.Second // live and YouTube receives video
+	pollQuota = 15 * time.Minute // quota used up: wait for it to reset
+)
+
 // monitorYouTube polls the broadcast and stream health while streaming in API mode.
 func (a *App) monitorYouTube(ctx context.Context) {
-	t := time.NewTicker(15 * time.Second)
-	defer t.Stop()
+	wait := pollFast
 	for {
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 		}
 		if a.Config().YouTube.Mode != "api" {
 			return
 		}
-		a.pollYouTube(ctx)
+		wait = a.pollYouTube(ctx)
 	}
 }
 
-func (a *App) pollYouTube(ctx context.Context) {
+// pollYouTube checks the broadcast once and returns how long to wait before the next check.
+func (a *App) pollYouTube(ctx context.Context) time.Duration {
 	// Not while a switch runs: the broadcast it ends would look "ended outside the app".
 	a.yt.op.Lock()
 	defer a.yt.op.Unlock()
 	if ctx.Err() != nil {
-		return
+		return pollFast
 	}
 	cfg := a.Config()
 	cl := ytClient(cfg.YouTube)
@@ -343,18 +356,36 @@ func (a *App) pollYouTube(ctx context.Context) {
 	cur := a.yt.broadcast
 	a.yt.mu.Unlock()
 	if cur == nil {
-		return
+		return pollFast
+	}
+	failed := func(err error) time.Duration {
+		a.setYTError(err)
+		if google.IsQuotaExceeded(err) {
+			a.yt.mu.Lock()
+			first := !a.yt.quota
+			a.yt.quota = true
+			a.yt.mu.Unlock()
+			if first {
+				a.Log.Print("YouTube: vyčerpaný denní limit API – kontrola přenosu se zpomalí, vysílání běží dál")
+			}
+			return pollQuota
+		}
+		return pollFast
 	}
 	h, err := cl.StreamHealth(ctx, cfg.YouTube.StreamID)
 	if err != nil {
-		a.setYTError(err)
-		return
+		return failed(err)
 	}
 	b, err := cl.GetBroadcast(ctx, cur.ID)
 	if err != nil {
-		a.setYTError(err)
-		return
+		return failed(err)
 	}
+	a.yt.mu.Lock()
+	if a.yt.quota {
+		a.yt.quota = false
+		a.Log.Print("YouTube: limit API je zase k dispozici")
+	}
+	a.yt.mu.Unlock()
 
 	if b == nil || b.Ended() {
 		// Ended or deleted outside the app (YouTube Studio). Keep viewers served: start a new one.
@@ -362,7 +393,7 @@ func (a *App) pollYouTube(ctx context.Context) {
 		if err := a.switchLocked(ctx); err != nil {
 			a.setYTError(err)
 		}
-		return
+		return pollFast
 	}
 
 	a.yt.mu.Lock()
@@ -446,6 +477,10 @@ func (a *App) pollYouTube(ctx context.Context) {
 			a.Log.Printf("YouTube hlásí: %s", issue)
 		}
 	}
+	if b.LifeCycle == "live" && h.Status == "active" {
+		return pollLive
+	}
+	return pollFast
 }
 
 // StartMatchBroadcast starts broadcasting the open match: starts streaming, or – when the alley

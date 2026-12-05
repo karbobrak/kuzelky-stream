@@ -502,3 +502,9 @@ oblasti místo okna konzole, napojení na automaty (snímání čítačů), expo
   kterýkoli z nich). Při každém založení/navázání přenosu se navíc projdou přenosy kanálu (upcoming,
   active) a každý jiný než aktuální, navázaný na `streamId` nebo `streamId2`, se ukončí (živý → video)
   nebo smaže (nebyl živě). Přenosy na jiných streamech (ze Studia) zůstanou. Test: TestCleanupStrays.
+- **Šetření kvóty YouTube API (1.8.3)**: kontrola přenosu stojí 2 jednotky denní kvóty (10 000). Při
+  nonstop vysílání a kontrole každých 15 s to dělalo 11 520 jednotek denně → chyba 403 quotaExceeded a
+  přenos pak nešlo přepnout ani ukončit. Teď se živý přenos, do kterého YouTube dostává video, kontroluje
+  jednou za minutu (2 880 jednotek denně); jinak dál po 15 s. Při vyčerpané kvótě se kontroluje po 15 min
+  a aplikace ukazuje srozumitelnou hlášku (kvóta se obnoví o půlnoci tichomořského času = 9:00 u nás).
+  Test: TestQuotaExceeded.

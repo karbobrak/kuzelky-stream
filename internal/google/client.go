@@ -177,7 +177,23 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	if e.isQuota() {
+		// The API's own message is HTML with a link nobody here can use.
+		return "YouTube: denní limit dotazů aplikace je vyčerpaný (obnoví se v 9:00); " +
+			"vysílání běží dál, jen teď nejde přenos přepnout ani ukončit"
+	}
 	return fmt.Sprintf("Google API %d %s: %s", e.Status, e.Reason, e.Message)
+}
+
+func (e *APIError) isQuota() bool {
+	return e.Reason == "quotaExceeded" || e.Reason == "dailyLimitExceeded" || e.Reason == "rateLimitExceeded"
+}
+
+// IsQuotaExceeded reports that the API refuses requests because the project's quota is used up
+// (the YouTube Data API daily quota resets at midnight Pacific time, 9:00 in Czechia).
+func IsQuotaExceeded(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.isQuota()
 }
 
 func isNotFound(err error) bool {
